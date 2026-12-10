@@ -12,6 +12,8 @@ import com.elfo170.cuepoint.data.TrackInput
 import com.elfo170.cuepoint.data.TrackState
 import com.elfo170.cuepoint.media.ArtworkCache
 import com.elfo170.cuepoint.media.CurationNotification
+import com.elfo170.cuepoint.media.TrackLinkResolver
+import com.elfo170.cuepoint.media.TrackLinks
 import com.elfo170.cuepoint.media.UrnResolver
 import com.elfo170.cuepoint.soundcloud.KeystoreBox
 import com.elfo170.cuepoint.soundcloud.SecretBox
@@ -40,6 +42,8 @@ class AppContainer(
     inMemory: Boolean = false,
     private val resolver: UrnResolver = UrnResolver(),
     secretBox: SecretBox = KeystoreBox(),
+    linkResolver: TrackLinkResolver = TrackLinkResolver(),
+    clock: () -> Long = System::currentTimeMillis,
 ) {
     /** Falhas em tarefas de fundo são registradas, sem derrubar o app. */
     val scope = CoroutineScope(
@@ -54,6 +58,9 @@ class AppContainer(
     val db = CuePointDatabase.create(context, inMemory)
     val store = Store(db)
     val curation = Curation(store)
+
+    /** Link das faixas que só têm o URN (issue #11): resolvido na decisão e tentado de novo depois. */
+    val links = TrackLinks(store, linkResolver, clock)
     // Provisórias daqui cuja definitiva chegou do PC são associadas na própria sincronização.
     val syncEngine = SyncEngine(store, afterReceive = { curation.reconcileProvisional() })
     val sync = SyncScheduler(context, syncEngine, scope)
@@ -148,6 +155,8 @@ class AppContainer(
         runCatching { sync.startDiscovery() }
         sync.schedulePeriodic()
         scope.launch { runCatching { sync.syncAll() } }
+        // ao abrir o app: tenta de novo os links que ficaram pendentes (sem rede, por exemplo)
+        scope.launch { runCatching { links.retryDue() } }
     }
 
     fun setNowPlaying(track: TrackInput?) {
@@ -206,6 +215,9 @@ class AppContainer(
         curation.setDecision(t.id, researchId, value)
         _currentState.value = curation.getTrackState(track, researchId)
         refreshNotification()
+        // A decisão já está salva; o link vem depois, sem segurar a notificação (issue #11).
+        // A fila é gravada antes de sair daqui: se o processo morrer, a faixa continua pendente.
+        if (value != null && links.enqueue(t.id)) scope.launch { links.retryDue() }
     }
 
     fun refreshNotification() {

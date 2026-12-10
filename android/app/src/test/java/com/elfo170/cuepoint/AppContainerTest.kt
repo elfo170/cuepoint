@@ -4,6 +4,12 @@ import android.Manifest
 import androidx.test.core.app.ApplicationProvider
 import com.elfo170.cuepoint.data.TrackInput
 import com.elfo170.cuepoint.media.CurationNotification
+import com.elfo170.cuepoint.core.EntityType
+import com.elfo170.cuepoint.core.Ids
+import com.elfo170.cuepoint.data.Track
+import com.elfo170.cuepoint.media.HttpText
+import com.elfo170.cuepoint.media.TrackLinkResolver
+import com.elfo170.cuepoint.media.TrackLinks
 import com.elfo170.cuepoint.media.UrnResolver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -21,6 +27,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class AppContainerTest {
+    private companion object {
+        const val WIDGET_PAGE = """<link rel="canonical" href="https://soundcloud.com/fixture-artist/deep-groove">"""
+    }
+
     private val page = """<meta property="twitter:app:url:googleplay" content="soundcloud://sounds:555"><meta property="og:title" content="Título Real">"""
 
     private val opened = mutableListOf<AppContainer>()
@@ -28,7 +38,57 @@ class AppContainerTest {
     @org.junit.After
     fun tearDown() = opened.forEach { it.close() }
 
-    private fun container() = AppContainer(ApplicationProvider.getApplicationContext(), inMemory = true, resolver = UrnResolver { page }).also { opened += it }
+    /** Resposta da página do player embutido (link da faixa); `null` = sem internet. */
+    @Volatile private var widget: HttpText? = HttpText(200, WIDGET_PAGE)
+    private var clock = 1_000_000L
+
+    // nenhum teste toca a rede: a página do player é falsa
+    private fun container() = AppContainer(
+        ApplicationProvider.getApplicationContext(), inMemory = true, resolver = UrnResolver { page },
+        linkResolver = TrackLinkResolver { widget ?: throw java.io.IOException("offline") },
+        clock = { clock },
+    ).also { opened += it }
+
+    private suspend fun storedUrl(app: AppContainer, urn: String) =
+        app.store.get(EntityType.TRACK, Ids.trackIdFromUrn(urn))?.let(Track::of)?.url
+
+    private suspend fun awaitUrl(app: AppContainer, urn: String): String? {
+        withTimeout(5000) { while (storedUrl(app, urn) == null) delay(20) }
+        return storedUrl(app, urn)
+    }
+
+    // ------------------------------------------------- issue #11: link da faixa curtida no celular
+
+    @Test
+    fun likeFromMediaSessionSavesTheTrackLink() = runBlocking {
+        val app = container()
+        val research = app.curation.createResearch("Latin Bass")
+        app.curation.setActiveResearchId(research.id)
+        app.setNowPlaying(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
+        app.decideCurrent(true)
+        assertEquals(true, app.currentState.value?.decision)
+        assertEquals("https://soundcloud.com/fixture-artist/deep-groove", awaitUrl(app, "soundcloud:tracks:321"))
+    }
+
+    @Test
+    fun likeWithoutInternetIsKeptAndTheLinkComesOnTheNextTry() = runBlocking {
+        val app = container()
+        val research = app.curation.createResearch("Latin Bass")
+        app.curation.setActiveResearchId(research.id)
+        widget = null // sem internet
+        app.setNowPlaying(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
+        app.decideCurrent(true)
+        val id = Ids.trackIdFromUrn("soundcloud:tracks:321")
+        withTimeout(5000) { while (app.links.pending()[id]?.attempts != 1) delay(20) }
+        assertEquals(true, app.curation.decisionState(id, research.id).first)
+        assertNull(storedUrl(app, "soundcloud:tracks:321"))
+
+        // a internet voltou; a rodada seguinte (abrir o app ou a sincronização periódica) grava o link
+        widget = HttpText(200, WIDGET_PAGE)
+        clock += TrackLinks.BACKOFF_MS[0]
+        app.links.retryDue()
+        assertEquals("https://soundcloud.com/fixture-artist/deep-groove", storedUrl(app, "soundcloud:tracks:321"))
+    }
 
     @Test
     fun notificationActionDecidesCurrentTrackInActiveResearch() = runBlocking {

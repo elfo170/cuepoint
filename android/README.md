@@ -89,6 +89,27 @@ Depois de instalar, abra o app e libere o **acesso às notificações** e a perm
   backup.
 - Backups antigos nunca são apagados.
 
+## Link das faixas curtidas no celular
+
+A sessão de mídia do app do SoundCloud entrega o número da faixa (`soundcloud_urn`), mas não o
+link. Por isso, ao decidir uma faixa (✓ ou ✗) que só tem o URN, o app busca o link e grava em
+`soundcloud_url` (issue #11).
+
+- **Como:** a página pública do player embutido,
+  `https://w.soundcloud.com/player/?url=https%3A%2F%2Fapi.soundcloud.com%2Ftracks%2F<id>`, traz o
+  link da faixa em `<link rel="canonical">`. Sem `client_id`, sem OAuth e sem chave nova
+  (`media/TrackLinkResolver.kt`).
+- **A decisão nunca espera pela rede.** A faixa entra numa fila local (`meta` `links.pending`, fora
+  da sincronização e do backup) antes da primeira tentativa.
+- **Sem internet, 429 ou erro do servidor:** nova tentativa ao abrir o app e na sincronização
+  periódica (a cada 15 min, com rede), com espera crescente: 1 min, 5 min, 30 min, 2 h, 6 h e 24 h.
+  São no máximo 8 tentativas (~4 dias). Depois disso, a faixa só ganha mais uma rodada se for
+  decidida de novo.
+- **404 (faixa apagada ou privada):** marcada e nunca tentada de novo.
+- **Nunca sobrescreve** um link que já existe (do Chrome, de um compartilhamento ou que chegou pela
+  sincronização durante a busca).
+- **Faixas antigas** sem link não entram na fila sozinhas. Só entram quando forem decididas de novo.
+
 ## Diagnóstico (adb, só leitura)
 
 ```powershell
