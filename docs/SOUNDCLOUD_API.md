@@ -98,6 +98,34 @@ mensagens do serviço do PC (`soundcloud/` no app):
 - [x] Nome do app sem a marca SoundCloud (o assistente sugere "CuePoint"); sem anúncios.
 - [x] Nenhum `client_id`/`client_secret` no repositório nem nos builds.
 - [x] Não automatiza o site do SoundCloud para quem não tem Artist Pro.
+- [x] Link das faixas no celular (issue #11): leitura da página pública do player, **só por ação
+  explícita** do usuário, sem a API e sem credencial. **Decisão do usuário, com risco assumido**;
+  ver abaixo.
+
+## Link das faixas sem a API (app Android, issue #11)
+
+A sessão de mídia do app do SoundCloud entrega o número da faixa, mas não o link. Para gravar o
+link (`soundcloud_url`), o app Android lê a página pública do player embutido:
+`GET https://w.soundcloud.com/player/?url=https%3A%2F%2Fapi.soundcloud.com%2Ftracks%2F<id>`. Ela traz
+o link da faixa em `<link rel="canonical">`.
+
+- **Não usa a API:** sem `client_id`, sem OAuth, sem token e sem Artist Pro. O pedido leva só o
+  número da faixa.
+- **Só por ação explícita:** ao decidir a faixa (✓/✗ na notificação ou na Curadoria), ou no botão
+  **Buscar links** (tela Músicas: até 25 faixas por toque, com 1 s entre os pedidos).
+- **Nunca é automático:** nada ao abrir o app, na sincronização, por timer ou em segundo plano.
+  Se falhar, a próxima tentativa é no próximo toque.
+- **O que é gravado:** só o link da faixa, na própria faixa. Nada mais da página é guardado.
+- **Risco com os Termos (honesto):**
+  - Os *API Terms of Use* do SoundCloud (§10, item 4) proíbem usar "scraping or similar techniques
+    to copy, aggregate, repurpose" conteúdo. Ler o `canonical` da página do player é uma técnica
+    desse tipo, mesmo sendo um único campo público, por toque do usuário, e mesmo sem usar a API.
+  - O CuePoint aceita esses Termos para exportar playlists. Por isso a leitura **pode** ser vista
+    como violação, com o risco de o SoundCloud bloquear pedidos ou revogar o app de quem exporta.
+  - **Decisão do usuário (dono do projeto), em 10/12/2026:** manter a leitura, só por clique,
+    aceitando esse risco. Outra opção seria pedir o link pela API, mas só para quem tem Artist Pro.
+    A de antes era deixar a faixa sem link.
+- **Se o SoundCloud mudar a página** e o `canonical` sumir, a busca falha e nada errado é gravado.
 
 ## Limites
 
