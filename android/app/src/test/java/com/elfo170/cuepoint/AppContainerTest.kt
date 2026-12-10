@@ -9,7 +9,6 @@ import com.elfo170.cuepoint.core.Ids
 import com.elfo170.cuepoint.data.Track
 import com.elfo170.cuepoint.media.HttpText
 import com.elfo170.cuepoint.media.TrackLinkResolver
-import com.elfo170.cuepoint.media.TrackLinks
 import com.elfo170.cuepoint.media.UrnResolver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -49,12 +48,14 @@ class AppContainerTest {
     /** Resposta da página do player embutido (link da faixa); `null` = sem internet. */
     @Volatile private var widget: HttpText? = HttpText(200, WIDGET_PAGE)
     private var clock = 1_000_000L
+    @Volatile private var lookups = 0
 
     // nenhum teste toca a rede: a página do player é falsa
     private fun container() = AppContainer(
         ApplicationProvider.getApplicationContext(), inMemory = true, resolver = UrnResolver { page },
-        linkResolver = TrackLinkResolver { widget ?: throw java.io.IOException("offline") },
+        linkResolver = TrackLinkResolver { lookups++; widget ?: throw java.io.IOException("offline") },
         clock = { clock },
+        linkSpacing = {},
     ).also { opened += it }
 
     private suspend fun storedUrl(app: AppContainer, urn: String) =
@@ -86,12 +87,12 @@ class AppContainerTest {
         app.setNowPlaying(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
         app.decideCurrent(null)
         delay(300)
-        assertTrue(app.links.pending().isEmpty())
+        assertEquals(0, lookups)
         assertNull(storedUrl(app, "soundcloud:tracks:321"))
     }
 
     @Test
-    fun likeWithoutInternetIsKeptAndTheLinkComesOnTheNextTry() = runBlocking {
+    fun likeWithoutInternetIsKeptAndTheButtonFetchesTheLinkLater() = runBlocking {
         val app = container()
         val research = app.curation.createResearch("Latin Bass")
         app.curation.setActiveResearchId(research.id)
@@ -99,15 +100,35 @@ class AppContainerTest {
         app.setNowPlaying(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
         app.decideCurrent(true)
         val id = Ids.trackIdFromUrn("soundcloud:tracks:321")
-        withTimeout(5000) { while (app.links.pending()[id]?.attempts != 1) delay(20) }
+        withTimeout(5000) { while (lookups < 1) delay(20) }
+        delay(200)
         assertEquals(true, app.curation.decisionState(id, research.id).first)
         assertNull(storedUrl(app, "soundcloud:tracks:321"))
 
-        // a internet voltou; a rodada seguinte (abrir o app ou a sincronização periódica) grava o link
+        // a internet voltou; o toque em "Buscar links" grava o link e mostra o resultado
         widget = HttpText(200, WIDGET_PAGE)
-        clock += TrackLinks.BACKOFF_MS[0]
-        app.links.retryDue()
+        app.fetchMissingLinks()
+        val done = withTimeout(5000) { app.linkFetch.filter { it?.running == false }.first() }!!
+        assertEquals(1, done.found)
         assertEquals("https://soundcloud.com/fixture-artist/deep-groove", storedUrl(app, "soundcloud:tracks:321"))
+    }
+
+    @Test
+    fun nothingIsSentToSoundCloudWithoutAUserAction() = runBlocking {
+        val app = container()
+        // faixa sem link já na biblioteca (curtida antes, sem internet)
+        val research = app.curation.createResearch("Latin Bass")
+        val t = app.curation.ensureTrack(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
+        app.curation.decide(t.id, research.id, true)
+        // abrir o app (o que o CuePointApp faz) e a sincronização periódica (o que o SyncWorker faz)
+        app.startBackgroundSync()
+        app.sync.syncAll()
+        // tocar a faixa e escrever no banco também não buscam
+        app.setNowPlaying(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
+        app.curation.createResearch("Outra")
+        delay(4000) // passa o agrupamento de 3 s da sincronização por alteração
+        assertEquals(0, lookups)
+        assertNull(storedUrl(app, "soundcloud:tracks:321"))
     }
 
     @Test

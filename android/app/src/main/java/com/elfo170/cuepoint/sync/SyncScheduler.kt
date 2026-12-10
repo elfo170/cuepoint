@@ -168,10 +168,7 @@ class SyncScheduler(private val context: Context, private val engine: SyncEngine
 
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val app = applicationContext.container
-        app.sync.syncAll()
-        // a cada rodada periódica (com rede): links de faixas que ainda estão pendentes (issue #11)
-        runCatching { app.links.retryDue() }
+        applicationContext.container.sync.syncAll()
         return Result.success()
     }
 }

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elfo170.cuepoint.container
 import com.elfo170.cuepoint.data.Snapshot
+import com.elfo170.cuepoint.media.TrackLinks
 import com.elfo170.cuepoint.ui.Approve
 import com.elfo170.cuepoint.ui.CategoryChips
 import com.elfo170.cuepoint.ui.ConfirmDialog
@@ -210,10 +211,13 @@ fun TracksScreen() {
     var deleting by remember { mutableStateOf<String?>(null) }
     val researches = snapshot.researches.filter { !it.archived }
     val rows = snapshot.allTracks(search, filter)
+    val linkFetch by app.linkFetch.collectAsStateWithLifecycle()
+    val linkless = snapshot.tracks.count { it.urn != null && it.url == null }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Text("Músicas (${snapshot.tracks.size})", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(16.dp))
+            if (linkless > 0 || linkFetch != null) LinkFetchCard(linkless, linkFetch, onFetch = app::fetchMissingLinks)
             SearchField(search) { search = it }
             if (snapshot.categories.isNotEmpty()) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
@@ -246,6 +250,41 @@ fun TracksScreen() {
         ConfirmDialog("Excluir música?", "Ela some da biblioteca e de todas as pesquisas.", onDismiss = { deleting = null }) {
             deleting = null
             scope.launch { app.curation.deleteTrack(id) }
+        }
+    }
+}
+
+/**
+ * "Buscar links" (issue #11): faixas lidas da sessão de mídia têm o número do SoundCloud, mas não o
+ * link. A busca só acontece neste toque (ou ao decidir a faixa), nunca em segundo plano.
+ */
+@Composable
+private fun LinkFetchCard(linkless: Int, progress: TrackLinks.FetchProgress?, onFetch: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (linkless == 1) "1 música sem link do SoundCloud." else "$linkless músicas sem link do SoundCloud.",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                "Ao tocar em Buscar links, o número de cada música vai ao SoundCloud (página pública do player) " +
+                    "para descobrir o link. Até ${TrackLinks.BATCH} por toque.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            when {
+                progress?.running == true -> Text("Buscando… ${progress.done} de ${progress.total}")
+                progress != null -> Text(
+                    if (progress.total == 0) "Nenhuma música para buscar agora."
+                    else buildString {
+                        append("Links encontrados: ${progress.found}.")
+                        if (progress.gone > 0) append(" Apagadas ou privadas: ${progress.gone}.")
+                        if (progress.failed > 0) append(" Sem resposta: ${progress.failed} (sem internet?).")
+                        if (progress.remaining > 0) append(" Faltam ${progress.remaining}.")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            OutlinedButton(onClick = onFetch, enabled = progress?.running != true && linkless > 0) { Text("Buscar links") }
         }
     }
 }

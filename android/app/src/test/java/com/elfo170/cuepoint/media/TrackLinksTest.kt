@@ -2,15 +2,15 @@ package com.elfo170.cuepoint.media
 
 import androidx.test.core.app.ApplicationProvider
 import com.elfo170.cuepoint.core.EntityType
+import com.elfo170.cuepoint.core.Merge
+import com.elfo170.cuepoint.core.Op
+import com.elfo170.cuepoint.core.Replica
+import com.elfo170.cuepoint.data.Conflicts
 import com.elfo170.cuepoint.data.CuePointDatabase
 import com.elfo170.cuepoint.data.Curation
 import com.elfo170.cuepoint.data.Store
 import com.elfo170.cuepoint.data.Track
 import com.elfo170.cuepoint.data.TrackInput
-import com.elfo170.cuepoint.core.Merge
-import com.elfo170.cuepoint.core.Op
-import com.elfo170.cuepoint.core.Replica
-import com.elfo170.cuepoint.data.Conflicts
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -31,16 +31,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Fila de links das faixas que só têm o URN (issue #11). */
+/** Link das faixas que só têm o URN (issue #11), buscado só por toque do usuário. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class TrackLinksTest {
     private lateinit var db: CuePointDatabase
     private lateinit var store: Store
     private lateinit var curation: Curation
-    private var clock = 1_000_000L
     @Volatile private var calls = 0
-    @Volatile private var answer: suspend () -> LinkLookup = { LinkLookup.Found(LINK) }
+    @Volatile private var answer: suspend (String) -> LinkLookup = { urn -> LinkLookup.Found(linkOf(urn)) }
+    private val sleeps = mutableListOf<Long>()
     private lateinit var links: TrackLinks
 
     @Before
@@ -49,18 +49,20 @@ class TrackLinksTest {
         store = Store(db)
         curation = Curation(store)
         val resolver = object : TrackLinkResolver() {
-            override suspend fun lookup(urn: String): LinkLookup { calls++; return answer() }
+            override suspend fun lookup(urn: String): LinkLookup { calls++; return answer(urn) }
         }
-        links = TrackLinks(store, resolver) { clock }
+        links = TrackLinks(store, resolver, now = { 1_000_000L }, sleep = { sleeps += it })
     }
 
     @After
     fun tearDown() = db.close()
 
-    /** Como a sessão de mídia do SoundCloud entrega: título, artista e URN, sem link. */
-    private suspend fun likedFromMediaSession(): Track {
-        val research = curation.createResearch("Latin Bass")
-        val t = curation.ensureTrack(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:123", source = "mediasession"))
+    private fun linkOf(urn: String) = "https://soundcloud.com/fixture-artist/faixa-${urn.substringAfterLast(':')}"
+
+    /** Como a sessão de mídia do SoundCloud entrega: título, artista e URN, sem link; já curtida. */
+    private suspend fun liked(n: Int = 123): Track {
+        val research = curation.listResearches().firstOrNull() ?: curation.createResearch("Latin Bass")
+        val t = curation.ensureTrack(TrackInput("Faixa $n", "Fixture Artist", urn = "soundcloud:tracks:$n", source = "mediasession"))
         curation.decide(t.id, research.id, true)
         assertNull(t.url)
         return t
@@ -69,102 +71,107 @@ class TrackLinksTest {
     private suspend fun url(id: String) = store.get(EntityType.TRACK, id)?.let(Track::of)?.url
 
     @Test
-    fun resolvedLinkIsSavedOnTheTrack() = runTest {
-        val t = likedFromMediaSession()
-        links.onDecided(t.id)
-        assertEquals(LINK, url(t.id))
+    fun decisionClickResolvesAndSavesTheLink() = runTest {
+        val t = liked()
+        assertEquals(LinkLookup.Found(linkOf("soundcloud:tracks:123")), links.onDecided(t.id))
+        assertEquals(linkOf("soundcloud:tracks:123"), url(t.id))
         assertEquals(1, calls)
-        assertTrue(links.pending().isEmpty())
     }
 
     @Test
-    fun withoutNetworkTheLikeStaysAndTheLinkComesOnALaterTry() = runTest {
-        val t = likedFromMediaSession()
+    fun failureKeepsTheDecisionAndWaitsForTheNextClick() = runTest {
+        val t = liked()
         val research = curation.listResearches().single()
-        answer = { LinkLookup.Failed }
-        links.onDecided(t.id)
-        // a curtida foi mantida, com o URN e sem link
+        answer = { LinkLookup.Failed } // sem internet
+        assertEquals(LinkLookup.Failed, links.onDecided(t.id))
         assertEquals(true, curation.decisionState(t.id, research.id).first)
         assertNull(url(t.id))
-        assertEquals(TrackLinks.Pending(1, clock + TrackLinks.BACKOFF_MS[0]), links.pending()[t.id])
+        assertEquals(listOf(t.id), links.missing().map { it.id }) // continua "sem link"
+        assertEquals(1, calls) // e nada tenta de novo sozinho
 
-        // antes da hora marcada, não pede de novo (sem laço)
-        assertEquals(0, links.retryDue())
-        assertEquals(1, calls)
-
-        // na hora marcada (abrir o app, sincronização periódica), a rede voltou
-        answer = { LinkLookup.Found(LINK) }
-        clock += TrackLinks.BACKOFF_MS[0]
-        assertEquals(1, links.retryDue())
-        assertEquals(LINK, url(t.id))
-        assertTrue(links.pending().isEmpty())
+        // próximo toque: o botão "Buscar links"
+        answer = { urn -> LinkLookup.Found(linkOf(urn)) }
+        val r = links.fetchMissing()!!
+        assertEquals(1, r.found)
+        assertEquals(linkOf("soundcloud:tracks:123"), url(t.id))
+        assertTrue(links.missing().isEmpty())
     }
 
     @Test
-    fun failuresStopAfterTheLimitWithGrowingWaits() = runTest {
-        val t = likedFromMediaSession()
-        answer = { LinkLookup.Failed }
+    fun buttonRespectsTheLimitSpacesRequestsAndReportsProgress() = runTest {
+        repeat(30) { liked(it + 1) }
+        val seen = mutableListOf<TrackLinks.FetchProgress>()
+        val r = links.fetchMissing(onProgress = { seen += it })!!
+        assertEquals(TrackLinks.BATCH, calls)
+        assertEquals(TrackLinks.FetchProgress(running = false, done = 25, total = 25, found = 25, remaining = 5), r)
+        assertEquals(List(TrackLinks.BATCH - 1) { TrackLinks.SPACING_MS }, sleeps) // espaçados, sem esperar antes do 1º
+        assertEquals(TrackLinks.FetchProgress(running = true, done = 0, total = 25), seen.first())
+        assertEquals((0..25).toList(), seen.filter { it.running }.map { it.done })
+        // segundo toque: as 5 que faltaram
+        assertEquals(5, links.fetchMissing()!!.found)
+        assertEquals(30, calls)
+        assertEquals(TrackLinks.FetchProgress(running = false, done = 0, total = 0), links.fetchMissing())
+    }
+
+    @Test
+    fun deletedOrPrivateTrackIsMarkedSkippedByTheButtonAndRetriedOnlyByANewDecision() = runTest {
+        val t = liked()
+        answer = { LinkLookup.Gone }
+        val r = links.fetchMissing()!!
+        assertEquals(1, r.gone)
+        assertEquals(setOf(t.id), links.goneMarks().keys)
+        // o botão pula a faixa marcada
+        assertEquals(TrackLinks.FetchProgress(running = false, done = 0, total = 0), links.fetchMissing())
+        assertEquals(1, calls)
+        // decidir a faixa de novo é um toque nela: tenta, e se achar, tira a marca
+        answer = { urn -> LinkLookup.Found(linkOf(urn)) }
         links.onDecided(t.id)
-        val waits = mutableListOf<Long>()
-        repeat(50) {
-            val p = links.pending()[t.id]!!
-            if (p.done != null) return@repeat
-            waits += p.nextAt - clock
-            clock = p.nextAt
-            links.retryDue()
+        assertEquals(linkOf("soundcloud:tracks:123"), url(t.id))
+        assertTrue(links.goneMarks().isEmpty())
+    }
+
+    @Test
+    fun marksOfTracksThatNoLongerNeedALinkAreCleanedUp() = runTest {
+        val t = liked()
+        answer = { LinkLookup.Gone }
+        links.onDecided(t.id)
+        // o link chegou pela sincronização (ex.: do Chrome)
+        store.put(EntityType.TRACK, t.id, mapOf("soundcloud_url" to JsonPrimitive("https://soundcloud.com/fixture-artist/do-chrome")))
+        links.fetchMissing()
+        assertTrue(links.goneMarks().isEmpty())
+    }
+
+    @Test
+    fun existingLinkIsNeverOverwritten() = runTest {
+        val research = curation.createResearch("Techno")
+        val withLink = curation.ensureTrack(TrackInput("A", "B", url = "https://soundcloud.com/b/a-original", urn = "soundcloud:tracks:7"))
+        curation.decide(withLink.id, research.id, true)
+        assertNull(links.onDecided(withLink.id))
+        links.fetchMissing()
+        assertEquals(0, calls)
+        assertEquals("https://soundcloud.com/b/a-original", url(withLink.id))
+
+        // o link chega pela sincronização enquanto a busca acontece: o da sincronização fica
+        val t = liked()
+        answer = { urn ->
+            store.put(EntityType.TRACK, t.id, mapOf("soundcloud_url" to JsonPrimitive("https://soundcloud.com/fixture-artist/from-chrome")))
+            LinkLookup.Found(linkOf(urn))
         }
-        assertEquals(TrackLinks.MAX_ATTEMPTS, calls)
-        assertEquals(TrackLinks.DONE_GAVE_UP, links.pending()[t.id]!!.done)
-        assertEquals(waits.sorted(), waits) // espera nunca diminui
-        clock += 365L * 24 * 60 * 60_000
-        links.retryDue()
-        assertEquals(TrackLinks.MAX_ATTEMPTS, calls) // desistiu de vez
-
-        // uma nova decisão do usuário dá mais uma rodada
-        answer = { LinkLookup.Found(LINK) }
         links.onDecided(t.id)
-        assertEquals(LINK, url(t.id))
+        assertEquals("https://soundcloud.com/fixture-artist/from-chrome", url(t.id))
     }
 
     @Test
-    fun deletedOrPrivateTrackIsNotTriedAgain() = runTest {
-        val t = likedFromMediaSession()
-        answer = { LinkLookup.Gone }
-        links.onDecided(t.id)
-        assertEquals(TrackLinks.DONE_GONE, links.pending()[t.id]!!.done)
-        clock += TrackLinks.DONE_TTL_MS - 1
-        links.retryDue()
-        links.onDecided(t.id) // nem uma nova decisão volta a pedir, enquanto a marca durar
-        assertEquals(1, calls)
-        assertNull(url(t.id))
-    }
-
-    @Test
-    fun finishedEntriesLeaveTheQueue() = runTest {
-        val gone = likedFromMediaSession()
-        answer = { LinkLookup.Gone }
-        links.onDecided(gone.id)
-        // outra faixa pendente ganha o link pela sincronização: sai da fila sem pedir nada
-        val research = curation.listResearches().single()
-        val other = curation.ensureTrack(TrackInput("Outra", "Fixture Artist", urn = "soundcloud:tracks:456", source = "mediasession"))
-        curation.decide(other.id, research.id, true)
-        answer = { LinkLookup.Failed }
-        links.onDecided(other.id)
-        store.put(EntityType.TRACK, other.id, mapOf("soundcloud_url" to JsonPrimitive("https://soundcloud.com/fixture-artist/outra")))
-        clock += TrackLinks.BACKOFF_MS[0]
-        links.retryDue()
-        assertEquals(setOf(gone.id), links.pending().keys)
-        assertEquals(2, calls)
-        // a marca de "apagada/privada" expira e a entrada sai
-        clock += TrackLinks.DONE_TTL_MS
-        links.retryDue()
-        assertTrue(links.pending().isEmpty())
-        assertEquals(2, calls)
+    fun trackWithoutUrnIsNeverLookedUp() = runTest {
+        val t = curation.ensureTrack(TrackInput("Sem id", "Alguém", source = "mediasession"))
+        assertNull(links.onDecided(t.id))
+        assertTrue(links.missing().isEmpty())
+        assertEquals(0, calls)
     }
 
     @Test
     fun theLinkWriteChangesOnlyTheLinkField() = runTest {
-        val t = likedFromMediaSession()
+        val t = liked()
         links.onDecided(t.id)
         val op: Op = Merge.json.decodeFromString(db.dao().events().last().json)
         assertEquals(t.id, op.entityId)
@@ -175,16 +182,15 @@ class TrackLinksTest {
     fun trackDeletedOnThePcBeforeSyncStaysDeleted() = runTest {
         // PC = réplica; a faixa curtida no celular chega a ele
         val pc = Replica("bbbbbbbb-0000-4000-8000-00000000000b", store.init().userId)
-        val t = likedFromMediaSession()
+        val t = liked()
         answer = { LinkLookup.Failed } // sem rede na hora da curtida
         links.onDecided(t.id)
         pc.receive(store.opsSince(pc.vv))
 
-        // o PC apaga a faixa; o celular ainda não sabe e resolve o link
+        // o PC apaga a faixa; o celular ainda não sabe, e o usuário toca em "Buscar links"
         pc.delete(EntityType.TRACK, t.id)
-        answer = { LinkLookup.Found(LINK) }
-        clock += TrackLinks.BACKOFF_MS[0]
-        assertEquals(1, links.retryDue())
+        answer = { urn -> LinkLookup.Found(linkOf(urn)) }
+        assertEquals(1, links.fetchMissing()!!.found)
 
         // sincronizam nos dois sentidos
         store.receive(pc.opsSince(store.versionVector()))
@@ -197,61 +203,24 @@ class TrackLinksTest {
     }
 
     @Test
-    fun theQueueLockIsFreeWhileWaitingForTheNetwork() = runBlocking {
-        val t = likedFromMediaSession()
-        val research = curation.listResearches().single()
+    fun theLockIsFreeWhileWaitingForTheNetwork() = runBlocking {
+        val first = liked(1)
         val gate = CompletableDeferred<LinkLookup>()
         answer = { gate.await() }
-        assertTrue(links.enqueue(t.id))
-        val running = launch(Dispatchers.Default) { links.retryDue() }
-        withTimeout(5_000) { while (calls < 1) delay(10) } // a busca começou e está esperando a rede
+        val running = launch(Dispatchers.Default) { links.onDecided(first.id) }
+        withTimeout(5_000) { while (calls < 1) delay(10) } // a busca está esperando a rede
 
-        // outra decisão (ex.: pela notificação) entra na fila sem esperar a rede
-        val other = curation.ensureTrack(TrackInput("Outra", "Fixture Artist", urn = "soundcloud:tracks:456", source = "mediasession"))
-        curation.decide(other.id, research.id, true)
-        assertTrue(withTimeout(1_000) { links.enqueue(other.id) })
-        // e uma rodada paralela não busca de novo a faixa que já está em andamento
-        answer = { LinkLookup.Found("https://soundcloud.com/fixture-artist/outra") }
-        links.retryDue()
+        // outra decisão resolve na hora, sem esperar a primeira
+        val other = liked(2)
+        answer = { urn -> LinkLookup.Found(linkOf(urn)) }
+        withTimeout(5_000) { links.onDecided(other.id) }
+        assertEquals(linkOf("soundcloud:tracks:2"), url(other.id))
+        // e a faixa que já está em busca não é buscada de novo
+        assertNull(links.onDecided(first.id))
         assertEquals(2, calls)
 
-        gate.complete(LinkLookup.Found(LINK))
+        gate.complete(LinkLookup.Found(linkOf("soundcloud:tracks:1")))
         running.join()
-        assertEquals(LINK, url(t.id))
-        assertEquals("https://soundcloud.com/fixture-artist/outra", url(other.id))
-        assertTrue(links.pending().isEmpty())
-    }
-
-    @Test
-    fun existingLinkIsNeverOverwritten() = runTest {
-        // faixa que já tem link (ex.: vindo do Chrome): nem entra na fila
-        val research = curation.createResearch("Techno")
-        val withLink = curation.ensureTrack(TrackInput("A", "B", url = "https://soundcloud.com/b/a-original", urn = "soundcloud:tracks:7"))
-        curation.decide(withLink.id, research.id, true)
-        assertFalse(links.enqueue(withLink.id))
-        links.onDecided(withLink.id)
-        assertEquals(0, calls)
-        assertEquals("https://soundcloud.com/b/a-original", url(withLink.id))
-
-        // o link chega pela sincronização enquanto a busca acontece: o da sincronização fica
-        val t = likedFromMediaSession()
-        answer = {
-            store.put(EntityType.TRACK, t.id, mapOf("soundcloud_url" to JsonPrimitive("https://soundcloud.com/fixture-artist/from-chrome")))
-            LinkLookup.Found(LINK)
-        }
-        links.onDecided(t.id)
-        assertEquals("https://soundcloud.com/fixture-artist/from-chrome", url(t.id))
-        assertTrue(links.pending().isEmpty())
-    }
-
-    @Test
-    fun trackWithoutUrnIsNotQueued() = runTest {
-        val t = curation.ensureTrack(TrackInput("Sem id", "Alguém", source = "mediasession"))
-        assertFalse(links.enqueue(t.id))
-        assertTrue(links.pending().isEmpty())
-    }
-
-    private companion object {
-        const val LINK = "https://soundcloud.com/fixture-artist/deep-groove"
+        assertEquals(linkOf("soundcloud:tracks:1"), url(first.id))
     }
 }

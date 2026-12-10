@@ -44,6 +44,7 @@ class AppContainer(
     secretBox: SecretBox = KeystoreBox(),
     linkResolver: TrackLinkResolver = TrackLinkResolver(),
     clock: () -> Long = System::currentTimeMillis,
+    linkSpacing: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
 ) {
     /** Falhas em tarefas de fundo são registradas, sem derrubar o app. */
     val scope = CoroutineScope(
@@ -59,8 +60,19 @@ class AppContainer(
     val store = Store(db)
     val curation = Curation(store)
 
-    /** Link das faixas que só têm o URN (issue #11): resolvido na decisão e tentado de novo depois. */
-    val links = TrackLinks(store, linkResolver, clock)
+    /** Link das faixas que só têm o URN (issue #11): buscado só por toque do usuário. */
+    val links = TrackLinks(store, linkResolver, clock, linkSpacing)
+
+    private val _linkFetch = MutableStateFlow<TrackLinks.FetchProgress?>(null)
+
+    /** Andamento/resultado do último toque em "Buscar links" (tela Músicas). */
+    val linkFetch: StateFlow<TrackLinks.FetchProgress?> = _linkFetch
+
+    /** Botão "Buscar links": roda no escopo do app (sobrevive à troca de tela); um toque por vez. */
+    fun fetchMissingLinks() {
+        if (_linkFetch.value?.running == true) return
+        scope.launch { links.fetchMissing { _linkFetch.value = it } }
+    }
     // Provisórias daqui cuja definitiva chegou do PC são associadas na própria sincronização.
     val syncEngine = SyncEngine(store, afterReceive = { curation.reconcileProvisional() })
     val sync = SyncScheduler(context, syncEngine, scope)
@@ -155,8 +167,7 @@ class AppContainer(
         runCatching { sync.startDiscovery() }
         sync.schedulePeriodic()
         scope.launch { runCatching { sync.syncAll() } }
-        // ao abrir o app: tenta de novo os links que ficaram pendentes (sem rede, por exemplo)
-        scope.launch { runCatching { links.retryDue() } }
+        // links de faixa (issue #11) não são buscados aqui: só por toque do usuário
     }
 
     fun setNowPlaying(track: TrackInput?) {
@@ -215,9 +226,9 @@ class AppContainer(
         curation.setDecision(t.id, researchId, value)
         _currentState.value = curation.getTrackState(track, researchId)
         refreshNotification()
-        // A decisão já está salva; o link vem depois, sem segurar a notificação (issue #11).
-        // A fila é gravada antes de sair daqui: se o processo morrer, a faixa continua pendente.
-        if (value != null && links.enqueue(t.id)) scope.launch { links.retryDue() }
+        // Toque do usuário na decisão: busca o link agora, depois de salvar, sem segurar a
+        // notificação. Se falhar, a faixa fica sem link até o próximo toque (issue #11).
+        if (value != null) scope.launch { links.onDecided(t.id) }
     }
 
     fun refreshNotification() {
