@@ -49,9 +49,9 @@ Na [página de releases](https://github.com/elfo170/cuepoint/releases/latest), e
 
 | Arquivo                         | Precisa?                                    | Requisitos                    |
 | ------------------------------- | ------------------------------------------- | ----------------------------- |
-| `cuepoint-extensao-1.2.1.zip`   | Sim, para usar no computador                | Google Chrome 116 ou mais novo |
-| `cuepoint-1.2.1.apk`            | Se quiser usar no celular                   | Android 8.0 ou mais novo       |
-| `cuepoint-servico-pc-1.2.1.zip` | Para sincronizar o celular com o PC e para exportar para o SoundCloud pelo PC | Windows 10/11 e Node.js 22.13+ |
+| `cuepoint-extensao-1.3.0.zip`   | Sim, para usar no computador                | Google Chrome 116 ou mais novo |
+| `cuepoint-1.3.0.apk`            | Se quiser usar no celular                   | Android 8.0 ou mais novo       |
+| `cuepoint-servico-pc-1.3.0.zip` | Para sincronizar o celular com o PC e para exportar para o SoundCloud pelo PC | Windows 10/11 e Node.js 22.13+ |
 
 Cada parte funciona sozinha: dá para usar só a extensão, só o celular ou os dois juntos.
 
@@ -59,7 +59,7 @@ Cada parte funciona sozinha: dá para usar só a extensão, só o celular ou os 
 
 A extensão não está na Chrome Web Store. Ela é instalada a partir da pasta baixada:
 
-1. Baixe `cuepoint-extensao-1.2.1.zip` e **extraia** (botão direito → *Extrair tudo…*) num lugar
+1. Baixe `cuepoint-extensao-1.3.0.zip` e **extraia** (botão direito → *Extrair tudo…*) num lugar
    fixo, por exemplo `Documentos\CuePoint`. Vai aparecer a pasta `CuePoint-extensao`.
    **Não apague essa pasta:** o Chrome carrega a extensão a partir dela.
 2. No Chrome, abra o endereço `chrome://extensions`.
@@ -171,7 +171,7 @@ e no celular, sem configuração e sem o serviço do PC.
 ## 4. Instalar o app no celular (Android)
 
 1. No celular, abra a [página de releases](https://github.com/elfo170/cuepoint/releases/latest) e
-   baixe `cuepoint-1.2.1.apk`. Também dá para copiar o arquivo do computador para o celular.
+   baixe `cuepoint-1.3.0.apk`. Também dá para copiar o arquivo do computador para o celular.
 2. Toque no arquivo baixado. O Android pede para **permitir a instalação de apps desconhecidos**
    pelo navegador ou gerenciador de arquivos: permita e volte.
 3. Se o Play Protect avisar que o app não foi verificado, toque em **Mais detalhes → Instalar mesmo

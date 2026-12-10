@@ -12,6 +12,8 @@ import com.elfo170.cuepoint.data.TrackInput
 import com.elfo170.cuepoint.data.TrackState
 import com.elfo170.cuepoint.media.ArtworkCache
 import com.elfo170.cuepoint.media.CurationNotification
+import com.elfo170.cuepoint.media.TrackLinkResolver
+import com.elfo170.cuepoint.media.TrackLinks
 import com.elfo170.cuepoint.media.UrnResolver
 import com.elfo170.cuepoint.soundcloud.KeystoreBox
 import com.elfo170.cuepoint.soundcloud.SecretBox
@@ -40,6 +42,9 @@ class AppContainer(
     inMemory: Boolean = false,
     private val resolver: UrnResolver = UrnResolver(),
     secretBox: SecretBox = KeystoreBox(),
+    linkResolver: TrackLinkResolver = TrackLinkResolver(),
+    clock: () -> Long = System::currentTimeMillis,
+    linkSpacing: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
 ) {
     /** Falhas em tarefas de fundo são registradas, sem derrubar o app. */
     val scope = CoroutineScope(
@@ -54,6 +59,28 @@ class AppContainer(
     val db = CuePointDatabase.create(context, inMemory)
     val store = Store(db)
     val curation = Curation(store)
+
+    /** Link das faixas que só têm o URN (issue #11): buscado só por toque do usuário. */
+    val links = TrackLinks(store, linkResolver, clock, linkSpacing)
+
+    private val _linkFetch = MutableStateFlow<TrackLinks.FetchProgress?>(null)
+
+    /** Andamento/resultado do último toque em "Buscar links" (tela Músicas). */
+    val linkFetch: StateFlow<TrackLinks.FetchProgress?> = _linkFetch
+
+    /** Botão "Buscar links": roda no escopo do app (sobrevive à troca de tela); um toque por vez. */
+    fun fetchMissingLinks() {
+        if (_linkFetch.value?.running == true) return
+        scope.launch {
+            try {
+                links.fetchMissing { _linkFetch.value = it }
+            } finally {
+                // nada deixa o botão preso em "Buscando…" (o fetchMissing já fecha; isto é a rede de segurança)
+                _linkFetch.value?.takeIf { it.running }?.let { _linkFetch.value = it.copy(running = false) }
+            }
+        }
+    }
+
     // Provisórias daqui cuja definitiva chegou do PC são associadas na própria sincronização.
     val syncEngine = SyncEngine(store, afterReceive = { curation.reconcileProvisional() })
     val sync = SyncScheduler(context, syncEngine, scope)
@@ -80,6 +107,15 @@ class AppContainer(
         .stateIn(scope, SharingStarted.Eagerly, Snapshot.EMPTY)
 
     val activeResearchId: Flow<String?> = db.dao().observeMeta("activeResearchId").map { it?.takeIf(String::isNotEmpty) }
+
+    /** Faixas sem link: as que "Buscar links" vai tentar e as marcadas como apagadas/privadas. */
+    data class LinkStatus(val pending: Int, val gone: Int)
+
+    val linkStatus: StateFlow<LinkStatus> = combine(snapshot, db.dao().observeMeta(TrackLinks.KEY)) { s, json ->
+        val marks = TrackLinks.parseMarks(json)
+        val linkless = s.tracks.filter { it.urn != null && it.url == null }
+        LinkStatus(pending = linkless.count { it.id !in marks }, gone = linkless.count { it.id in marks })
+    }.stateIn(scope, SharingStarted.Eagerly, LinkStatus(0, 0))
 
     private val _nowPlaying = MutableStateFlow<TrackInput?>(null)
 
@@ -148,6 +184,7 @@ class AppContainer(
         runCatching { sync.startDiscovery() }
         sync.schedulePeriodic()
         scope.launch { runCatching { sync.syncAll() } }
+        // links de faixa (issue #11) não são buscados aqui: só por toque do usuário
     }
 
     fun setNowPlaying(track: TrackInput?) {
@@ -206,6 +243,9 @@ class AppContainer(
         curation.setDecision(t.id, researchId, value)
         _currentState.value = curation.getTrackState(track, researchId)
         refreshNotification()
+        // Toque do usuário na decisão: busca o link agora, depois de salvar, sem segurar a
+        // notificação. Se falhar, a faixa fica sem link até o próximo toque (issue #11).
+        if (value != null) scope.launch { links.onDecided(t.id) }
     }
 
     fun refreshNotification() {

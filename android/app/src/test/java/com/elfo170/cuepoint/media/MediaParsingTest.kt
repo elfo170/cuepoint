@@ -21,6 +21,19 @@ class MediaParsingTest {
     }
 
     @Test
+    fun soundCloudSessionGivesOnlyTheIdSoTheLinkIsResolvedLater() {
+        // issue #11: o app do SoundCloud publica o id da faixa, sem o link; o parser não inventa link
+        val t = MediaMetadataParser.parse(
+            "Deep Groove", "Fixture Artist", mediaId = "soundcloud:tracks:123", mediaUri = null, source = "mediasession",
+        )!!
+        assertEquals("soundcloud:tracks:123", t.urn)
+        assertNull(t.url)
+        assertEquals("mediasession", t.source)
+        assertEquals("soundcloud:tracks:77", MediaMetadataParser.parse("S", "B", mediaUri = "https://api.soundcloud.com/tracks/77")!!.urn)
+        assertNull(MediaMetadataParser.parse("S", "B", mediaUri = "https://api.soundcloud.com/tracks/77")!!.url)
+    }
+
+    @Test
     fun parsesSharedText() {
         val pt = MediaMetadataParser.parseShare("Ouça Deep Groove de Fixture Artist no #SoundCloud https://on.soundcloud.com/x https://soundcloud.com/fixture-artist/deep-groove?si=abc", null)!!
         assertEquals("https://soundcloud.com/fixture-artist/deep-groove", pt.url)

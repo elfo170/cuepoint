@@ -1,6 +1,6 @@
 # Política de privacidade do CuePoint
 
-Última atualização: 16/11/2026.
+Última atualização: 10/12/2026.
 
 O CuePoint é um programa de curadoria musical que roda nos seus aparelhos (extensão do Chrome,
 serviço do PC no Windows e app Android). Não existe servidor do CuePoint: nenhum dado seu vai para
@@ -21,14 +21,24 @@ o autor do programa.
 
 ## O que é enviado ao SoundCloud
 
-Só quando você usa a exportação, e só depois de um clique seu:
+Os pedidos abaixo só acontecem depois de um clique (ou toque) seu; sem clique, eles não são feitos.
+
+Quando você usa a exportação:
 
 - o nome, a descrição e as faixas (identificadores) da playlist que você exporta ou atualiza;
 - os pedidos de login, renovação de acesso e desconexão;
 - os links de faixas sem identificador, para o SoundCloud dizer qual é a faixa.
 
+No app Android, para descobrir o link de uma faixa que só tem o identificador:
+
+- **o identificador da faixa**, numa leitura da página pública do player do SoundCloud
+  (`w.soundcloud.com/player`). Isso acontece só quando você decide a faixa (✓ ou ✗, pela
+  notificação ou pela tela Curadoria) ou toca em **Buscar links** (tela Músicas). Não vai login,
+  token nem dado da sua conta. Sem esse toque, o identificador não é enviado.
+
 O CuePoint guarda do SoundCloud apenas o identificador da playlist exportada, para poder
-atualizá-la depois. O nome da sua conta é mostrado na tela e não é gravado.
+atualizá-la depois, e o link das faixas buscado como acima. O nome da sua conta é mostrado na tela
+e não é gravado.
 
 ## O que é enviado ao Soundiiz
 
@@ -47,7 +57,8 @@ acontece na página do Soundiiz segue a política de privacidade do próprio Sou
 
 O app Android lê a sessão de mídia do app do SoundCloud (título, artista e identificador da faixa
 que está tocando), pelo acesso às notificações que você autoriza. Nada disso sai do aparelho, a não
-ser para os seus aparelhos pareados.
+ser para os seus aparelhos pareados e, por clique seu, o identificador da faixa para buscar o link
+(veja *O que é enviado ao SoundCloud*).
 
 ## Seus controles
 

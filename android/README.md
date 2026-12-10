@@ -89,6 +89,39 @@ Depois de instalar, abra o app e libere o **acesso às notificações** e a perm
   backup.
 - Backups antigos nunca são apagados.
 
+## Link das faixas sem link (só por toque)
+
+A sessão de mídia do app do SoundCloud entrega o número da faixa (`soundcloud_urn`), mas não o
+link. O app busca o link e grava em `soundcloud_url` (issue #11), **só como consequência direta de
+um toque seu**:
+
+- ao decidir a faixa (✓ ou ✗) pela notificação ou pela tela Curadoria;
+- no botão **Buscar links** da tela Músicas, que tenta as faixas com o número e sem o link
+  (inclusive as antigas). São no máximo 25 por toque, com 1 s entre os pedidos, e a tela mostra o
+  andamento e o resultado.
+
+Nada é buscado ao abrir o app, na sincronização ou por timer.
+
+- **Como:** a página pública do player embutido,
+  `https://w.soundcloud.com/player/?url=https%3A%2F%2Fapi.soundcloud.com%2Ftracks%2F<id>`, traz o
+  link da faixa em `<link rel="canonical">`. Sem a API, sem `client_id`, sem OAuth e sem chave
+  (`media/TrackLinkResolver.kt`). Só vale a tag real do `<head>`, com caminho de faixa.
+- **A decisão nunca espera pela rede.** Ela é salva antes da busca.
+- **Sem internet, 429 ou erro do servidor:** a faixa fica sem link. A próxima tentativa é no
+  próximo toque (nova decisão da faixa ou **Buscar links**).
+- **404 (faixa apagada ou privada):** marcada (`meta` `links.gone`, fora da sincronização e do
+  backup).
+  - **Buscar links** pula a faixa marcada.
+  - Uma nova decisão daquela faixa tenta de novo.
+  - A marca sai quando a faixa ganha link, é apagada ou perde o URN.
+- **Nunca sobrescreve** um link que já existe (do Chrome, de um compartilhamento ou que chegou pela
+  sincronização durante a busca).
+- **Grava só `soundcloud_url`** (operação `resolve`, como a resolução de conflitos), sem o
+  `deleted_at` implícito. Assim, uma faixa apagada no PC antes da sincronização continua apagada.
+- **A notificação não espera a rede:** nenhum lock fica preso durante o pedido HTTP.
+- **Termos do SoundCloud:** ver [docs/SOUNDCLOUD_API.md](../docs/SOUNDCLOUD_API.md), seção *Link
+  das faixas sem a API*.
+
 ## Diagnóstico (adb, só leitura)
 
 ```powershell
