@@ -105,12 +105,30 @@ class TrackLinksTest {
         assertEquals(TrackLinks.BATCH, calls)
         assertEquals(TrackLinks.FetchProgress(running = false, done = 25, total = 25, found = 25, remaining = 5), r)
         assertEquals(List(TrackLinks.BATCH - 1) { TrackLinks.SPACING_MS }, sleeps) // espaçados, sem esperar antes do 1º
-        assertEquals(TrackLinks.FetchProgress(running = true, done = 0, total = 25), seen.first())
-        assertEquals((0..25).toList(), seen.filter { it.running }.map { it.done })
+        assertEquals(TrackLinks.FetchProgress(running = true, done = 0, total = 0), seen.first()) // "Buscando…" na hora
+        assertEquals((0..25).toList(), seen.filter { it.running && it.total > 0 }.map { it.done })
+        assertEquals(r, seen.last())
         // segundo toque: as 5 que faltaram
         assertEquals(5, links.fetchMissing()!!.found)
         assertEquals(30, calls)
         assertEquals(TrackLinks.FetchProgress(running = false, done = 0, total = 0), links.fetchMissing())
+    }
+
+    @Test
+    fun unexpectedErrorCountsAsFailureAndTheButtonStopsRunning() = runTest {
+        repeat(3) { liked(it + 1) }
+        val seen = mutableListOf<TrackLinks.FetchProgress>()
+        // a 2ª faixa explode no meio da busca (erro inesperado, não um Failed)
+        answer = { urn -> if (urn.endsWith(":2")) error("falha inesperada") else LinkLookup.Found(linkOf(urn)) }
+        val r = links.fetchMissing(onProgress = { seen += it })!!
+        assertFalse(r.running)
+        assertEquals(2, r.found)
+        assertEquals(1, r.failed)
+        assertEquals(1, r.remaining)
+        assertFalse(seen.last().running)
+        // nada ficou preso: a faixa que falhou pode ser buscada no próximo toque
+        answer = { urn -> LinkLookup.Found(linkOf(urn)) }
+        assertEquals(1, links.fetchMissing()!!.found)
     }
 
     @Test

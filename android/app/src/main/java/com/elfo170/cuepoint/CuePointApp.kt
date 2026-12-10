@@ -71,8 +71,16 @@ class AppContainer(
     /** Botão "Buscar links": roda no escopo do app (sobrevive à troca de tela); um toque por vez. */
     fun fetchMissingLinks() {
         if (_linkFetch.value?.running == true) return
-        scope.launch { links.fetchMissing { _linkFetch.value = it } }
+        scope.launch {
+            try {
+                links.fetchMissing { _linkFetch.value = it }
+            } finally {
+                // nada deixa o botão preso em "Buscando…" (o fetchMissing já fecha; isto é a rede de segurança)
+                _linkFetch.value?.takeIf { it.running }?.let { _linkFetch.value = it.copy(running = false) }
+            }
+        }
     }
+
     // Provisórias daqui cuja definitiva chegou do PC são associadas na própria sincronização.
     val syncEngine = SyncEngine(store, afterReceive = { curation.reconcileProvisional() })
     val sync = SyncScheduler(context, syncEngine, scope)
@@ -99,6 +107,15 @@ class AppContainer(
         .stateIn(scope, SharingStarted.Eagerly, Snapshot.EMPTY)
 
     val activeResearchId: Flow<String?> = db.dao().observeMeta("activeResearchId").map { it?.takeIf(String::isNotEmpty) }
+
+    /** Faixas sem link: as que "Buscar links" vai tentar e as marcadas como apagadas/privadas. */
+    data class LinkStatus(val pending: Int, val gone: Int)
+
+    val linkStatus: StateFlow<LinkStatus> = combine(snapshot, db.dao().observeMeta(TrackLinks.KEY)) { s, json ->
+        val marks = TrackLinks.parseMarks(json)
+        val linkless = s.tracks.filter { it.urn != null && it.url == null }
+        LinkStatus(pending = linkless.count { it.id !in marks }, gone = linkless.count { it.id in marks })
+    }.stateIn(scope, SharingStarted.Eagerly, LinkStatus(0, 0))
 
     private val _nowPlaying = MutableStateFlow<TrackInput?>(null)
 

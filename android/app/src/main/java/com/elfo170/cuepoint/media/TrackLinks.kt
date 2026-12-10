@@ -4,6 +4,7 @@ import com.elfo170.cuepoint.core.EntityType
 import com.elfo170.cuepoint.core.Merge
 import com.elfo170.cuepoint.data.Store
 import com.elfo170.cuepoint.data.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,15 +73,24 @@ class TrackLinks(
      */
     suspend fun fetchMissing(limit: Int = BATCH, onProgress: (FetchProgress) -> Unit = {}): FetchProgress? {
         if (!fetchMutex.tryLock()) return null
+        // começa "rodando" antes de qualquer trabalho: o `finally` sempre devolve running = false
+        var p = FetchProgress(running = true, done = 0, total = 0)
         try {
+            onProgress(p)
             mutex.withLock { save(load().filterKeys { needsLink(it) != null }) } // limpa marcas antigas
             val batch = missing().take(limit)
-            var p = FetchProgress(running = true, done = 0, total = batch.size)
+            p = p.copy(total = batch.size)
             onProgress(p)
             for ((i, track) in batch.withIndex()) {
                 if (i > 0) sleep(SPACING_MS)
                 val claimed = mutex.withLock { needsLink(track.id) != null && inFlight.add(track.id) }
-                val r = if (claimed) lookupAndApply(track.id, track.urn!!) else null
+                val r = if (!claimed) null else try {
+                    lookupAndApply(track.id, track.urn!!)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LinkLookup.Failed // erro inesperado numa faixa: conta como falha e segue
+                }
                 p = p.copy(
                     done = i + 1,
                     found = p.found + if (r is LinkLookup.Found) 1 else 0,
@@ -90,9 +100,16 @@ class TrackLinks(
                 onProgress(p)
             }
             p = p.copy(running = false, remaining = missing().size)
-            onProgress(p)
+            return p
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // erro fora de uma faixa (ex.: banco): o que não foi feito conta como falha
+            p = p.copy(running = false, failed = p.failed + (p.total - p.done).coerceAtLeast(0), done = p.total)
             return p
         } finally {
+            if (p.running) p = p.copy(running = false) // cancelado: o botão também volta
+            onProgress(p)
             fetchMutex.unlock()
         }
     }
@@ -131,8 +148,7 @@ class TrackLinks(
 
     private suspend fun needsLink(id: String): Track? = store.get(EntityType.TRACK, id)?.let(Track::of)?.takeIf(::linkless)
 
-    private suspend fun load(): Map<String, Long> =
-        store.getMeta(KEY)?.let { runCatching { Merge.json.decodeFromString<Map<String, Long>>(it) }.getOrNull() } ?: emptyMap()
+    private suspend fun load(): Map<String, Long> = parseMarks(store.getMeta(KEY))
 
     private suspend fun save(marks: Map<String, Long>) {
         if (marks.isEmpty()) store.deleteMeta(KEY) else store.setMeta(KEY, Merge.json.encodeToString(marks))
@@ -147,5 +163,9 @@ class TrackLinks(
 
         /** Intervalo entre dois pedidos do mesmo toque. */
         const val SPACING_MS = 1_000L
+
+        /** Marcas gravadas em [KEY] (id da faixa → quando); vazio se não houver ou não der para ler. */
+        fun parseMarks(json: String?): Map<String, Long> =
+            json?.let { runCatching { Merge.json.decodeFromString<Map<String, Long>>(it) }.getOrNull() } ?: emptyMap()
     }
 }

@@ -49,11 +49,17 @@ class AppContainerTest {
     @Volatile private var widget: HttpText? = HttpText(200, WIDGET_PAGE)
     private var clock = 1_000_000L
     @Volatile private var lookups = 0
+    @Volatile private var failWith: Exception? = null
 
     // nenhum teste toca a rede: a página do player é falsa
     private fun container() = AppContainer(
         ApplicationProvider.getApplicationContext(), inMemory = true, resolver = UrnResolver { page },
-        linkResolver = TrackLinkResolver { lookups++; widget ?: throw java.io.IOException("offline") },
+        linkResolver = object : TrackLinkResolver({ lookups++; widget ?: throw java.io.IOException("offline") }) {
+            override suspend fun lookup(urn: String): com.elfo170.cuepoint.media.LinkLookup {
+                failWith?.let { lookups++; throw it }
+                return super.lookup(urn)
+            }
+        },
         clock = { clock },
         linkSpacing = {},
     ).also { opened += it }
@@ -111,6 +117,42 @@ class AppContainerTest {
         val done = withTimeout(5000) { app.linkFetch.filter { it?.running == false }.first() }!!
         assertEquals(1, done.found)
         assertEquals("https://soundcloud.com/fixture-artist/deep-groove", storedUrl(app, "soundcloud:tracks:321"))
+    }
+
+    @Test
+    fun buttonComesBackAfterAnErrorAndShowsTheFailure() = runBlocking {
+        val app = container()
+        val research = app.curation.createResearch("Latin Bass")
+        for (n in 1..2) {
+            val t = app.curation.ensureTrack(TrackInput("Faixa $n", "Fixture Artist", urn = "soundcloud:tracks:$n", source = AppContainer.MEDIA_SESSION_SOURCE))
+            app.curation.decide(t.id, research.id, true)
+        }
+        withTimeout(5000) { app.linkStatus.filter { it.pending == 2 }.first() }
+        failWith = IllegalStateException("resolver quebrado")
+        app.fetchMissingLinks()
+        val done = withTimeout(5000) { app.linkFetch.filter { it?.running == false }.first() }!!
+        assertEquals(2, done.failed)
+        assertEquals(0, done.found)
+        // o botão volta a funcionar: um novo toque roda de novo e agora acha os links
+        failWith = null
+        app.fetchMissingLinks()
+        val again = withTimeout(5000) { app.linkFetch.filter { it?.running == false && it.found == 2 }.first() }!!
+        assertEquals(0, again.failed)
+    }
+
+    @Test
+    fun cardCountsOnlyWhatTheButtonWillTryAndShowsDeletedOrPrivateApart() = runBlocking {
+        val app = container()
+        val research = app.curation.createResearch("Latin Bass")
+        for (n in 1..3) {
+            val t = app.curation.ensureTrack(TrackInput("Faixa $n", "Fixture Artist", urn = "soundcloud:tracks:$n", source = AppContainer.MEDIA_SESSION_SOURCE))
+            app.curation.decide(t.id, research.id, true)
+        }
+        withTimeout(5000) { app.linkStatus.filter { it == AppContainer.LinkStatus(pending = 3, gone = 0) }.first() }
+        widget = HttpText(404, "") // apagadas ou privadas
+        app.links.onDecided(Ids.trackIdFromUrn("soundcloud:tracks:1"))
+        val status = withTimeout(5000) { app.linkStatus.filter { it == AppContainer.LinkStatus(pending = 2, gone = 1) }.first() }
+        assertEquals(AppContainer.LinkStatus(pending = 2, gone = 1), status)
     }
 
     @Test

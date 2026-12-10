@@ -212,12 +212,14 @@ fun TracksScreen() {
     val researches = snapshot.researches.filter { !it.archived }
     val rows = snapshot.allTracks(search, filter)
     val linkFetch by app.linkFetch.collectAsStateWithLifecycle()
-    val linkless = snapshot.tracks.count { it.urn != null && it.url == null }
+    val linkStatus by app.linkStatus.collectAsStateWithLifecycle()
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Text("Músicas (${snapshot.tracks.size})", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(16.dp))
-            if (linkless > 0 || linkFetch != null) LinkFetchCard(linkless, linkFetch, onFetch = app::fetchMissingLinks)
+            if (linkStatus.pending > 0 || linkStatus.gone > 0 || linkFetch != null) {
+                LinkFetchCard(linkStatus.pending, linkStatus.gone, linkFetch, onFetch = app::fetchMissingLinks)
+            }
             SearchField(search) { search = it }
             if (snapshot.categories.isNotEmpty()) {
                 Column(Modifier.padding(horizontal = 16.dp)) {
@@ -259,13 +261,25 @@ fun TracksScreen() {
  * link. A busca só acontece neste toque (ou ao decidir a faixa), nunca em segundo plano.
  */
 @Composable
-private fun LinkFetchCard(linkless: Int, progress: TrackLinks.FetchProgress?, onFetch: () -> Unit) {
+private fun LinkFetchCard(pending: Int, gone: Int, progress: TrackLinks.FetchProgress?, onFetch: () -> Unit) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // só as que o botão vai tentar; as apagadas/privadas aparecem à parte
             Text(
-                if (linkless == 1) "1 música sem link do SoundCloud." else "$linkless músicas sem link do SoundCloud.",
+                when (pending) {
+                    0 -> "Nenhuma música para buscar o link."
+                    1 -> "1 música sem link do SoundCloud."
+                    else -> "$pending músicas sem link do SoundCloud."
+                },
                 style = MaterialTheme.typography.titleSmall,
             )
+            if (gone > 0) {
+                Text(
+                    if (gone == 1) "1 apagada ou privada no SoundCloud (o botão não tenta de novo)."
+                    else "$gone apagadas ou privadas no SoundCloud (o botão não tenta de novo).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Text(
                 "Ao tocar em Buscar links, o número de cada música vai ao SoundCloud (página pública do player) " +
                     "para descobrir o link. Até ${TrackLinks.BATCH} por toque.",
@@ -284,7 +298,7 @@ private fun LinkFetchCard(linkless: Int, progress: TrackLinks.FetchProgress?, on
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            OutlinedButton(onClick = onFetch, enabled = progress?.running != true && linkless > 0) { Text("Buscar links") }
+            OutlinedButton(onClick = onFetch, enabled = progress?.running != true && pending > 0) { Text("Buscar links") }
         }
     }
 }
