@@ -92,7 +92,8 @@ Depois de instalar, abra o app e libere o **acesso às notificações** e a perm
 ## Link das faixas curtidas no celular
 
 A sessão de mídia do app do SoundCloud entrega o número da faixa (`soundcloud_urn`), mas não o
-link. Por isso, ao decidir uma faixa (✓ ou ✗) que só tem o URN, o app busca o link e grava em
+link. Por isso, ao decidir pela notificação ou pela tela Curadoria (✓ ou ✗) uma faixa que só tem
+o URN, o app busca o link e grava em
 `soundcloud_url` (issue #11).
 
 - **Como:** a página pública do player embutido,
@@ -108,7 +109,9 @@ link. Por isso, ao decidir uma faixa (✓ ou ✗) que só tem o URN, o app busca
 - **404 (faixa apagada ou privada):** marcada e nunca tentada de novo.
 - **Nunca sobrescreve** um link que já existe (do Chrome, de um compartilhamento ou que chegou pela
   sincronização durante a busca).
-- **Faixas antigas** sem link não entram na fila sozinhas. Só entram quando forem decididas de novo.
+- **Faixas antigas** sem link não entram na fila sozinhas. Só entram se voltarem a tocar e forem
+  decididas pela notificação ou pela tela Curadoria (mudar a decisão pela Biblioteca não busca o
+  link).
 
 ## Diagnóstico (adb, só leitura)
 
