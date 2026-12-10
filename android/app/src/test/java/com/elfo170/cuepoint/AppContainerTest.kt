@@ -18,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -28,15 +29,22 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = android.app.Application::class)
 class AppContainerTest {
     private companion object {
-        const val WIDGET_PAGE = """<link rel="canonical" href="https://soundcloud.com/fixture-artist/deep-groove">"""
+        const val WIDGET_PAGE = """<html><head><link rel="canonical" href="https://soundcloud.com/fixture-artist/deep-groove"></head><body></body></html>"""
     }
 
     private val page = """<meta property="twitter:app:url:googleplay" content="soundcloud://sounds:555"><meta property="og:title" content="Título Real">"""
 
     private val opened = mutableListOf<AppContainer>()
 
+    /**
+     * Fechar o Room enquanto ele ainda abre o banco (consultas do `init` do container) trava os dois
+     * lados (lock do Room x lock de abertura). Uma consulta antes de fechar garante o banco aberto.
+     */
     @org.junit.After
-    fun tearDown() = opened.forEach { it.close() }
+    fun tearDown() = opened.forEach { app ->
+        runBlocking { app.store.getMeta("test.ready") }
+        app.close()
+    }
 
     /** Resposta da página do player embutido (link da faixa); `null` = sem internet. */
     @Volatile private var widget: HttpText? = HttpText(200, WIDGET_PAGE)
@@ -68,6 +76,18 @@ class AppContainerTest {
         app.decideCurrent(true)
         assertEquals(true, app.currentState.value?.decision)
         assertEquals("https://soundcloud.com/fixture-artist/deep-groove", awaitUrl(app, "soundcloud:tracks:321"))
+    }
+
+    @Test
+    fun clearingTheDecisionDoesNotLookForTheLink() = runBlocking {
+        val app = container()
+        val research = app.curation.createResearch("Latin Bass")
+        app.curation.setActiveResearchId(research.id)
+        app.setNowPlaying(TrackInput("Deep Groove", "Fixture Artist", urn = "soundcloud:tracks:321", source = AppContainer.MEDIA_SESSION_SOURCE))
+        app.decideCurrent(null)
+        delay(300)
+        assertTrue(app.links.pending().isEmpty())
+        assertNull(storedUrl(app, "soundcloud:tracks:321"))
     }
 
     @Test

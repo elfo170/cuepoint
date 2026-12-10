@@ -41,17 +41,40 @@ open class TrackLinkResolver(private val fetch: suspend (String) -> HttpText = :
 
     companion object {
         private val URN = Regex("""^soundcloud:tracks:(\d+)$""")
-        private val CANONICAL = Regex("""<link[^>]+rel="canonical"[^>]*>""")
-        private val HREF = Regex("""href="([^"]+)"""")
+        private val HEAD = Regex("""<head\b[^>]*>(.*?)</head\s*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val COMMENT = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL)
+        private val SCRIPT = Regex("""<(script|style|noscript|template)\b.*?</\1\s*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val LINK_TAG = Regex("""<link\b([^>]*)>""", RegexOption.IGNORE_CASE)
+
+        /** Atributo próprio da tag (`rel=`, não `data-rel=`), com aspas duplas ou simples. */
+        private fun attr(attrs: String, name: String): String? =
+            Regex("""(?:^|\s)${Regex.escape(name)}\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE).find(attrs)
+                ?.groupValues?.let { it[1].ifEmpty { it[2] } }
+
+        /** Segmento de permalink do SoundCloud: letras, números, `_` e `-` (recusa `.`, `..`, `%2e` etc.). */
+        private val SEGMENT = Regex("""^[A-Za-z0-9_-]+$""")
 
         fun widgetUrl(id: String): String =
             "https://w.soundcloud.com/player/?url=" + URLEncoder.encode("https://api.soundcloud.com/tracks/$id", "UTF-8")
 
-        /** Link canônico da página, só se for link de faixa (dois segmentos, sem rotas reservadas). */
-        fun canonical(html: String): String? =
-            CANONICAL.find(html)?.value?.let { HREF.find(it)?.groupValues?.get(1) }
-                ?.replace("&amp;", "&")
-                ?.let(SoundCloudUrls::normalizeTrackUrl)
+        /**
+         * Link canônico da página: só a tag `<link rel="canonical">` de verdade, dentro do `<head>`,
+         * fora de comentários e de `<script>`. Vale só link de faixa (`usuário/faixa`, sem rotas
+         * reservadas nem segmentos estranhos). Mais de um canônico diferente → nenhum (ambíguo).
+         */
+        fun canonical(html: String): String? {
+            val head = HEAD.find(html)?.groupValues?.get(1) ?: return null
+            val clean = SCRIPT.replace(COMMENT.replace(head, ""), "")
+            val found = LINK_TAG.findAll(clean).map { it.groupValues[1] }
+                .filter { attrs -> attr(attrs, "rel")?.trim()?.lowercase()?.split(Regex("\\s+"))?.contains("canonical") == true }
+                .mapNotNull { attrs -> attr(attrs, "href") }
+                .map { it.replace("&amp;", "&") }
+                .toList()
+            val url = found.distinct().singleOrNull() ?: return null
+            val track = SoundCloudUrls.normalizeTrackUrl(url) ?: return null
+            val parts = track.removePrefix("https://soundcloud.com/").split('/')
+            return track.takeIf { parts.size == 2 && parts.all(SEGMENT::matches) }
+        }
 
         suspend fun httpGet(url: String): HttpText = withContext(Dispatchers.IO) {
             val conn = URL(url).openConnection() as HttpURLConnection
