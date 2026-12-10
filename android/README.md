@@ -104,11 +104,18 @@ o URN, o app busca o link e grava em
   da sincronização e do backup) antes da primeira tentativa.
 - **Sem internet, 429 ou erro do servidor:** nova tentativa ao abrir o app e na sincronização
   periódica (a cada 15 min, com rede), com espera crescente: 1 min, 5 min, 30 min, 2 h, 6 h e 24 h.
-  São no máximo 8 tentativas (~4 dias). Depois disso, a faixa só ganha mais uma rodada se for
-  decidida de novo.
-- **404 (faixa apagada ou privada):** marcada e nunca tentada de novo.
+  São no máximo 8 tentativas. As 7 esperas somam ~2,4 dias, mais o tempo até a próxima abertura
+  do app ou rodada da sincronização. Depois disso, a faixa só ganha mais uma rodada se for decidida
+  de novo.
+- **404 (faixa apagada ou privada):** marcada e não tentada de novo, nem com uma nova decisão.
+- **A fila se limpa:** entradas encerradas (404 ou tentativas esgotadas) saem depois de 30 dias.
+  Entradas de faixas que ganharam link, foram apagadas ou perderam o URN saem na hora.
 - **Nunca sobrescreve** um link que já existe (do Chrome, de um compartilhamento ou que chegou pela
   sincronização durante a busca).
+- **Grava só `soundcloud_url`** (operação `resolve`, como a resolução de conflitos), sem o
+  `deleted_at` implícito. Assim, uma faixa apagada no PC antes da sincronização continua apagada.
+- **A decisão pela notificação não espera a rede:** o lock da fila nunca fica preso durante o pedido
+  HTTP.
 - **Faixas antigas** sem link não entram na fila sozinhas. Só entram se voltarem a tocar e forem
   decididas pela notificação ou pela tela Curadoria (mudar a decisão pela Biblioteca não busca o
   link).
